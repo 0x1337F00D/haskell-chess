@@ -1,5 +1,11 @@
 {-# LANGUAGE BangPatterns #-}
-module Chess.Engine.TT where
+module Chess.Engine.TT (
+    TTFlag(..),
+    TT,
+    newTT, clearTT, cloneTT,
+    probeTTFast, storeTT,
+    packData, unpackData
+) where
 
 import Data.Word
 import Data.Bits
@@ -18,8 +24,8 @@ data TTFlag = TTExact | TTLower | TTUpper | TTEval
 -- We store Key (64-bit) and Data (64-bit) interleaved.
 -- Size is number of entries.
 data TT = TT
-    { ttData :: !(UM.IOVector Word64)
-    , ttMask :: !Int
+    { _ttData :: !(UM.IOVector Word64)
+    , _ttMask :: !Int
     }
 
 -- | Create a new Transposition Table with 2^n entries.
@@ -70,19 +76,16 @@ ttIndex :: Int -> Word64 -> Int
 ttIndex mask key = (fromIntegral (key `xor` (key `shiftR` 32)) .&. mask) * 2
 
 -- | Probe the TT.
--- Performance: Fold the upper 32 bits into the lower 32 bits before masking
--- to reduce hash collisions when the TT mask discards high-entropy upper bits.
-{-# INLINE probeTT #-}
-probeTT :: TT -> Word64 -> IO (Maybe (Move, Int, Depth, TTFlag))
-probeTT (TT v mask) !key = do
+{-# INLINE probeTTFast #-}
+probeTTFast :: TT -> Word64 -> IO (Word64, Word64)
+probeTTFast (TT v mask) !key = do
     let !idx = ttIndex mask key
     !entryKey <- UM.unsafeRead v idx
     if entryKey == key
     then do
         !entryData <- UM.unsafeRead v (idx + 1)
-        let (!m, !s, !d, !f, _) = unpackData entryData
-        return $ Just (m, s, d, f)
-    else return Nothing
+        return (entryKey, entryData)
+    else return (entryKey, 0)
 
 -- | Store in TT.
 -- Replacement strategy: Always replace if age differs.
