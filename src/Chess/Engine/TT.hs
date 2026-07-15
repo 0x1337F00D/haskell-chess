@@ -1,5 +1,17 @@
 {-# LANGUAGE BangPatterns #-}
-module Chess.Engine.TT where
+module Chess.Engine.TT (
+    TTFlag(..),
+    TT(..),
+    newTT,
+    clearTT,
+    cloneTT,
+    packData,
+    unpackData,
+    ttIndex,
+    probeTT,
+    probeTTFast,
+    storeTT
+) where
 
 import Data.Word
 import Data.Bits
@@ -113,3 +125,14 @@ storeTT (TT v mask) !age !key !depth !score !flag !move = do
       let (_, _, !oldDepth, _, !oldAge) = unpackData oldData
       when (oldAge /= currentAgeMasked || depth >= oldDepth || flag == TTExact) $
         writeEntry
+
+{-# INLINE probeTTFast #-}
+probeTTFast :: TT -> Word64 -> IO (Word64, Word64)
+probeTTFast (TT v mask) !key = do
+    let !idx = ttIndex mask key
+    !entryKey <- UM.unsafeRead v idx
+    if entryKey == key
+    then do
+        !entryData <- UM.unsafeRead v (idx + 1)
+        return (entryKey, entryData)
+    else return (entryKey, 0)
