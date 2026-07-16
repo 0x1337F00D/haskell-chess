@@ -1,5 +1,15 @@
 {-# LANGUAGE BangPatterns #-}
-module Chess.Engine.TT where
+module Chess.Engine.TT (
+    TTFlag(..),
+    TT(..),
+    newTT,
+    clearTT,
+    cloneTT,
+    probeTT,
+    probeTTFast,
+    storeTT,
+    unpackData,
+) where
 
 import Data.Word
 import Data.Bits
@@ -83,6 +93,18 @@ probeTT (TT v mask) !key = do
         let (!m, !s, !d, !f, _) = unpackData entryData
         return $ Just (m, s, d, f)
     else return Nothing
+
+-- | Probe TT without Maybe allocations, returning an unboxed tuple.
+{-# INLINE probeTTFast #-}
+probeTTFast :: TT -> Word64 -> IO (Word64, Word64)
+probeTTFast (TT v mask) !key = do
+    let !idx = ttIndex mask key
+    !entryKey <- UM.unsafeRead v idx
+    if entryKey == key
+    then do
+        !entryData <- UM.unsafeRead v (idx + 1)
+        return (entryKey, entryData)
+    else return (complement key, 0)
 
 -- | Store in TT.
 -- Replacement strategy: Always replace if age differs.
