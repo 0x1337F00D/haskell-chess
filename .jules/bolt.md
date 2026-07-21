@@ -2,3 +2,6 @@
 **Learning:** `perftWhite` and `perftBlack` functions in `Chess.Core.Rules.Class` were evaluating `length (generateMoves game)` for leaf nodes at `depth == 1`. In Standard chess variant, `generateMoves` constructs the full list of moves before computing its length, causing an $O(N)$ allocation of list nodes and boxed moves.
 **Action:** Introduced a `countMoves` method to the `ChessVariant` typeclass to bypass generating the full list where possible. Implemented `countMoves` for `Standard` variant to directly return the number of legal moves using `countLegalGenMovesSafe` (or `countLegalGenMoves` when in check), bypassing list allocation entirely for depth 1 leaf node counting.
 **Impact:** Minor allocation reduction. On `bench-core` KiwiPete Depth 4: NPS increased slightly.
+## 2024-05-24 – [Common Move Application Refactor]
+**Learning:** Matching on `Move` view patterns (like `QuietMove`, `CaptureMove`) in `src/Chess/Core/Rules/Common.hs` allocated tuples and incurred view-pattern overhead, resulting in slower perft performance.
+**Action:** Unboxed the underlying `GenMove` via `Move gm = m` and dispatched directly on `MGI.getTag gm`. Extracted fields using unboxed `MGI.getFrom` and `MGI.getTo`. This eliminated tuple allocations in hot paths like `applyMoveBase` and `genericApplyMove`, more than doubling nodes-per-second (NPS) for some perft benchmarks.
