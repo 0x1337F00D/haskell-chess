@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -21,6 +22,7 @@ import qualified Chess.Board.Base as Base
 import qualified Chess.Board.GameState as GS
 import qualified Chess.Board.MoveGen as MG
 import qualified Chess.Board.Validation as Val
+import qualified Chess.Board.MoveGen.Internal as MGI
 import qualified Chess.Bitboard as BB
 import Data.Bits (setBit, (.&.), (.|.), complement)
 import qualified Data.Map as Map
@@ -186,29 +188,21 @@ getFile :: Square -> File
 getFile (Square f _) = f
 
 updateCastlingRights :: forall c. KnownColor c => GS.GameState -> Move c -> GS.GameState
-updateCastlingRights gs m =
+updateCastlingRights gs (Move gm) =
   let c = colorVal @c
-      (from, to) = case m of
-                     QuietMove f t _ -> (f, t)
-                     CaptureMove f t _ _ -> (f, t)
-                     PromotionMove f t _ -> (f, t)
-                     PromotionCaptureMove f t _ _ -> (f, t)
-                     CastlingMove f t -> (f, t)
-                     EnPassantMove f t -> (f, t)
-                     DropMove _ t -> (t, t)
-                     Castling960Move k r -> (k, r)
+      tag = MGI.getTag gm
+      f = fromTSquare (MGI.getFrom gm)
+      t = fromTSquare (MGI.getTo gm)
+      pt = MGI.getP1 gm
+
+      (from, to) = if tag == MGI.tagDrop then (t, t) else (f, t)
 
       -- 1. Remove rights if 'from' or 'to' was a rook (or captured rook)
       gs1 = GS.removeCastlingRight gs (toSquare from)
       gs2 = GS.removeCastlingRight gs1 (toSquare to)
 
       -- 2. Remove color rights if King moved
-      isKing = case m of
-                 QuietMove _ _ pt -> pt == King
-                 CaptureMove _ _ pt _ -> pt == King
-                 CastlingMove _ _ -> True
-                 Castling960Move _ _ -> True
-                 _ -> False
+      isKing = tag == MGI.tagCastling || tag == MGI.tagCastling960 || pt == T.King
 
       mask = if c == White then complement BB.bbRank1 else complement BB.bbRank8
   in if isKing
@@ -217,46 +211,51 @@ updateCastlingRights gs m =
 
 -- Apply Move Helper (Base Board update)
 applyMoveBase :: forall c. KnownColor c => Move c -> Base.Board -> Base.Board
-applyMoveBase m b =
+applyMoveBase (Move gm) b =
     let c = toColor (colorVal @c)
         oppC = Base.oppositeColor c
-    in case m of
-       QuietMove f t pt ->
+        tag = MGI.getTag gm
+        f = fromTSquare (MGI.getFrom gm)
+        t = fromTSquare (MGI.getTo gm)
+        pt = fromTPieceType (MGI.getP1 gm)
+        cap = fromTPieceType (MGI.getP2 gm)
+    in
+       if tag == MGI.tagQuiet then
           Base.unsafeMovePiece b (toSquare f) (toSquare t) c (toPieceType pt)
 
-       CaptureMove f t pt cap ->
+       else if tag == MGI.tagCapture then
           let b1 = Base.unsafeRemovePiece b (toSquare t) oppC (toPieceType cap)
           in Base.unsafeMovePiece b1 (toSquare f) (toSquare t) c (toPieceType pt)
 
-       PromotionMove f t promo ->
+       else if tag == MGI.tagPromotion then
           let b1 = Base.unsafeRemovePiece b (toSquare f) c T.Pawn
-              promoPiece = T.Piece c (toPieceType promo)
+              promoPiece = T.Piece c (toPieceType pt)
           in Base.unsafePutPiece b1 (toSquare t) promoPiece
 
-       PromotionCaptureMove f t promo cap ->
+       else if tag == MGI.tagPromotionCapture then
           let b1 = Base.unsafeRemovePiece b (toSquare f) c T.Pawn
               b2 = Base.unsafeRemovePiece b1 (toSquare t) oppC (toPieceType cap)
-              promoPiece = T.Piece c (toPieceType promo)
+              promoPiece = T.Piece c (toPieceType pt)
           in Base.unsafePutPiece b2 (toSquare t) promoPiece
 
-       CastlingMove f t ->
+       else if tag == MGI.tagCastling then
           let b1 = Base.unsafeMovePiece b (toSquare f) (toSquare t) c T.King
               (rf, rt) = getCastlingRookMove f t
           in Base.unsafeMovePiece b1 (toSquare rf) (toSquare rt) c T.Rook
 
-       EnPassantMove f t ->
+       else if tag == MGI.tagEnPassant then
           let capSq = getEpCapturedSquare f t
               b1 = Base.unsafeRemovePiece b (toSquare capSq) oppC T.Pawn
           in Base.unsafeMovePiece b1 (toSquare f) (toSquare t) c T.Pawn
 
-       DropMove p t ->
-          let dropPiece = T.Piece c (toPieceType p)
+       else if tag == MGI.tagDrop then
+          let dropPiece = T.Piece c (toPieceType pt)
           in Base.putPiece b (toSquare t) dropPiece
 
-       Castling960Move k r ->
+       else if tag == MGI.tagCastling960 then
           let
-              (Square kf kr) = k
-              (Square rf _) = r
+              (Square kf kr) = f
+              (Square rf _) = t
               isKingSide = fromEnum rf > fromEnum kf
               rank = kr
 
@@ -266,11 +265,11 @@ applyMoveBase m b =
               kTarget = if isKingSide then Square FileG rank else Square FileC rank
               rTarget = if isKingSide then Square FileF rank else Square FileD rank
 
-              kPiece = Base.pieceAt b (toSquare k)
-              rPiece = Base.pieceAt b (toSquare r)
+              kPiece = Base.pieceAt b (toSquare f)
+              rPiece = Base.pieceAt b (toSquare t)
 
-              b1 = Base.removePieceAt b (toSquare k)
-              b2 = Base.removePieceAt b1 (toSquare r)
+              b1 = Base.removePieceAt b (toSquare f)
+              b2 = Base.removePieceAt b1 (toSquare t)
 
               b3 = case kPiece of
                      Just p -> Base.putPiece b2 (toSquare kTarget) p
@@ -279,6 +278,7 @@ applyMoveBase m b =
                      Just p -> Base.putPiece b3 (toSquare rTarget) p
                      Nothing -> b3
           in b4
+       else b
 
 -- Apply Move
 -- Apply Move Helpers
@@ -292,7 +292,7 @@ setStatus s ag = ActiveGame
   }
 
 genericApplyMove :: forall v c s. (KnownColor c, KnownColor (Opposite c)) => Move c -> ActiveGame v c s -> GameTransition v (Opposite c)
-genericApplyMove m ag =
+genericApplyMove m@(Move gm) ag =
     let
         c = colorVal @c
         internalB = internalBoard ag
@@ -300,27 +300,18 @@ genericApplyMove m ag =
         gs = gameState ag
         gs3 = updateCastlingRights gs m
 
-        isPawn = case m of
-                   QuietMove _ _ pt -> pt == Pawn
-                   CaptureMove _ _ pt _ -> pt == Pawn
-                   EnPassantMove _ _ -> True
-                   PromotionMove _ _ _ -> True
-                   PromotionCaptureMove _ _ _ _ -> True
-                   DropMove pt _ -> pt == Pawn
-                   _ -> False
+        tag = MGI.getTag gm
+        pt = MGI.getP1 gm
+        f = MGI.getFrom gm
+        t = MGI.getTo gm
 
-        newEP = case m of
-                  QuietMove f t _ ->
-                    if isPawn && isDoublePush f t
-                    then toSquare (Square (getFile f) (epRank (colorVal @(Opposite c))))
-                    else T.NoSquare
-                  _ -> T.NoSquare
+        isPawn = tag == MGI.tagEnPassant || tag == MGI.tagPromotion || tag == MGI.tagPromotionCapture || pt == T.Pawn
 
-        isCapture = case m of
-                      CaptureMove {} -> True
-                      PromotionCaptureMove {} -> True
-                      EnPassantMove _ _ -> True
-                      _ -> False
+        newEP = if tag == MGI.tagQuiet && isPawn && isDoublePush (fromTSquare f) (fromTSquare t)
+                then toSquare (Square (getFile (fromTSquare f)) (epRank (colorVal @(Opposite c))))
+                else T.NoSquare
+
+        isCapture = tag == MGI.tagCapture || tag == MGI.tagPromotionCapture || tag == MGI.tagEnPassant
 
         newHMC = if isPawn || isCapture then 0 else GS.halfmoveClock gs + 1
         newFMN = GS.fullmoveNumber gs + (if c == Black then 1 else 0)
