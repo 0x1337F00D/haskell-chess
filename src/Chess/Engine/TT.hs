@@ -72,6 +72,20 @@ ttIndex mask key = (fromIntegral (key `xor` (key `shiftR` 32)) .&. mask) * 2
 -- | Probe the TT.
 -- Performance: Fold the upper 32 bits into the lower 32 bits before masking
 -- to reduce hash collisions when the TT mask discards high-entropy upper bits.
+
+-- | Fast probe returning raw unboxed components (avoiding Maybe allocation).
+-- Returns (key, data). If miss, returns (complement key, 0) to ensure mismatch.
+{-# INLINE probeTTFast #-}
+probeTTFast :: TT -> Word64 -> IO (Word64, Word64)
+probeTTFast (TT v mask) !key = do
+    let !idx = ttIndex mask key
+    !entryKey <- UM.unsafeRead v idx
+    if entryKey == key
+    then do
+        !entryData <- UM.unsafeRead v (idx + 1)
+        return (entryKey, entryData)
+    else return (complement key, 0)
+
 {-# INLINE probeTT #-}
 probeTT :: TT -> Word64 -> IO (Maybe (Move, Int, Depth, TTFlag))
 probeTT (TT v mask) !key = do
@@ -110,6 +124,8 @@ storeTT (TT v mask) !age !key !depth !score !flag !move = do
     then writeEntry
     else do
       !oldData <- UM.unsafeRead v (idx + 1)
-      let (_, _, !oldDepth, _, !oldAge) = unpackData oldData
-      when (oldAge /= currentAgeMasked || depth >= oldDepth || flag == TTExact) $
+      let !oldAge = fromIntegral ((oldData `shiftR` 42) .&. 0xFF)
+          !oldDepthVal = fromIntegral ((oldData `shiftR` 32) .&. 0xFF)
+          !currentDepthVal = unDepth depth
+      when (oldAge /= currentAgeMasked || currentDepthVal >= oldDepthVal || flag == TTExact) $
         writeEntry
