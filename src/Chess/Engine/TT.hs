@@ -84,6 +84,18 @@ probeTT (TT v mask) !key = do
         return $ Just (m, s, d, f)
     else return Nothing
 
+-- | Fast probe without Maybe allocation
+{-# INLINE probeTTFast #-}
+probeTTFast :: TT -> Word64 -> IO (Word64, Word64)
+probeTTFast (TT v mask) !key = do
+    let !idx = ttIndex mask key
+    !entryKey <- UM.unsafeRead v idx
+    if entryKey == key
+    then do
+        !entryData <- UM.unsafeRead v (idx + 1)
+        return (entryKey, entryData)
+    else return (complement key, 0)
+
 -- | Store in TT.
 -- Replacement strategy: Always replace if age differs.
 -- Otherwise, depth-preferred or always replace for exact matches.
