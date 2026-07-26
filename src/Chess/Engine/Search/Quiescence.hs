@@ -9,7 +9,7 @@ import Chess.Types (Depth(..), unDepth, decDepth, depthZero, CheckStatus(..))
 import Chess.Board (ValidatedBoard, SomeValidatedBoard(..), getBoard, state, pieces, applyLegalMoveValidated, captureMovesValidated, legalPromotionsValidated, legalQuietsValidated, legalMovesValidated, getGenMove, MoveGenerator(..))
 import Chess.Engine.Evaluation (Evaluate(..), evaluatePos)
 import Chess.Board.Phase (Position(..))
-import Chess.Engine.TT (TT, probeTT, storeTT, TTFlag(..))
+import Chess.Engine.TT (TT, probeTTFast, unpackData, storeTT, TTFlag(..))
 import Chess.Engine.Search.Types (mateValue, SearchContext(..))
 import Chess.Engine.Search.Ordering (orderGenMoves, orderQSMoves, partitionSEE)
 import Chess.Types (nullMove)
@@ -24,21 +24,34 @@ quiescence ctx vBoard tt alpha beta nodes depth = do
 
     -- Check for cached evaluation in TT
     let hash = GS.zobristHash (state board)
-    ttEntry <- probeTT tt hash
+    (!entryKey, !entryData) <- probeTTFast tt hash
+    let ttHit = entryKey == hash
+
+    let (!ttMove, !ttScore, _, !ttFlag, _) = if ttHit then unpackData entryData else (nullMove, 0, depthZero, TTEval, 0)
+    let ttCutoff = if ttHit
+                   then case ttFlag of
+                       TTExact -> True
+                       TTLower -> ttScore >= beta
+                       TTUpper -> ttScore <= alpha
+                       TTEval  -> False
+                   else False
 
     -- Use CheckState from context
     let inCheck = case scCheckState ctx of
             InCheck -> True
             NotInCheck -> False
 
-    if inCheck
+    if ttCutoff
+    then return ttScore
+    else if inCheck
     then do
         -- If in check, we must search all evasions (legal moves)
         let evasions = legalMovesValidated vBoard
         if null evasions
         then return (-mateValue)
         else do
-            let sortedMoves = orderGenMoves vBoard evasions Nothing
+            let mTT = if ttHit then Just ttMove else Nothing
+            let sortedMoves = orderGenMoves vBoard evasions mTT
 
             -- Precalculate DC for Evasions? No, Evasions are few.
             -- But standard loop does calls to givesCheck for next recursion.
@@ -49,9 +62,7 @@ quiescence ctx vBoard tt alpha beta nodes depth = do
     else do
         -- Not in check: Standard QSearch
         -- Use cached eval if available
-        let staticEval = case ttEntry of
-                Just (_, s, _, TTEval) -> Just s
-                _ -> Nothing
+        let staticEval = if ttHit && ttFlag == TTEval then Just ttScore else Nothing
 
         standPat <- case staticEval of
             Just s -> return s
